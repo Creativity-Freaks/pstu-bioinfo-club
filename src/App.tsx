@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -15,10 +16,17 @@ import WorkshopsPage from "./pages/WorkshopsPage";
 import MentorshipPage from "./pages/MentorshipPage";
 import FoundingPage from "./pages/FoundingPage";
 import CoursesPage from "./pages/CoursesPage";
-import AdminPage from "./pages/AdminPage";
 import AdminNavbar from "./admin/AdminNavbar";
 import NotFound from "./pages/NotFound";
 import JoinPage from "./pages/JoinPage";
+
+const AdminPage = lazy(() => import("./pages/AdminPage"));
+const MemberPortalPage = lazy(() => import("./pages/MemberPortalPage"));
+const MemberActivationPage = lazy(() => import("./pages/MemberPortalPage").then((module) => ({ default: module.MemberActivationPage })));
+const EventDetailsPage = lazy(() => import("./pages/EventDetailsPage").then((module) => ({ default: module.EventDetailsPage })));
+const EventRegistrationPage = lazy(() => import("./pages/EventDetailsPage").then((module) => ({ default: module.EventRegistrationPage })));
+const MemberVerificationPage = lazy(() => import("./pages/EventDetailsPage").then((module) => ({ default: module.MemberVerificationPage })));
+const CertificateVerificationPage = lazy(() => import("./pages/EventDetailsPage").then((module) => ({ default: module.CertificateVerificationPage })));
 
 const queryClient = new QueryClient();
 
@@ -36,7 +44,8 @@ const App = () => (
       <Sonner />
       <BrowserRouter>
         <ScrollToTop />
-        <Routes>
+        <Suspense fallback={<main className="container mx-auto flex min-h-[45vh] items-center justify-center px-4" role="status">Loading page…</main>}>
+          <Routes>
           <Route path="/" element={<Index />} />
           <Route path="/about" element={<AboutPage />} />
           <Route path="/events" element={<EventsPage />} />
@@ -49,10 +58,19 @@ const App = () => (
           <Route path="/founding" element={<FoundingPage />} />
           <Route path="/courses" element={<CoursesPage />} />
           <Route path="/join" element={<JoinPage />} />
+          <Route path="/events/:slug" element={<EventDetailsPage />} />
+          <Route path="/event/register/:eventId" element={<EventRegistrationPage />} />
+          <Route path="/member/activate" element={<MemberActivationPage />} />
+          <Route path="/member/verify/:token" element={<MemberVerificationPage />} />
+          <Route path="/member/certificates/verify/:token" element={<CertificateVerificationPage />} />
+          <Route path="/member/login" element={<MemberPortalPage />} />
+          <Route path="/member" element={<MemberPortalPage />} />
+          <Route path="/member/:section" element={<MemberPortalPage />} />
           <Route path="/admin" element={<AdminRoute />} />
           {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
           <Route path="*" element={<NotFound />} />
-        </Routes>
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </TooltipProvider>
   </QueryClientProvider>

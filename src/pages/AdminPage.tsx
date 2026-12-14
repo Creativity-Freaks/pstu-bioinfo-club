@@ -12,6 +12,7 @@ import type { ElementType } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { ArrowRight, BookOpen, CalendarDays, CheckCircle2, Images, FileText, IdCard, LayoutDashboard, LockKeyhole, Mail, ShieldCheck, Users, UserCog } from "lucide-react";
 import { AdminProfileDialog, AdminUsersPanel } from "@/admin/AdminManagement";
+import AdminEventRegistrations from "@/admin/AdminEventRegistrations";
 
 type Entity = "dashboard" | "courses" | "events" | "team_members" | "gallery_items" | "blog_posts" | "memberships" | "contact_messages" | "faqs" | "testimonials" | "partners" | "about_sections" | "users";
 
@@ -41,6 +42,10 @@ const AdminPage = () => {
     blog_posts: null,
     memberships: null,
     contact_messages: null,
+    faqs: null,
+    testimonials: null,
+    partners: null,
+    about_sections: null,
     users: null,
   });
   const [search, setSearch] = useState("");
@@ -49,6 +54,7 @@ const AdminPage = () => {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string>("");
   const [profileOpen, setProfileOpen] = useState(false);
+  const [invitingId, setInvitingId] = useState<number | null>(null);
 
   const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -143,15 +149,22 @@ const AdminPage = () => {
     [isAuthorized]
   );
 
-  const slugify = (value: string) => {
-    return value
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9\s-]/g, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .slice(0, 80);
-  };
+const slugify = (value: string) => {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-");
+};
+
+const formatDatetimeLocal = (value: unknown) => {
+  if (typeof value !== "string" || !value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value.slice(0, 16);
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return localDate.toISOString().slice(0, 16);
+};
 
   const preparePayload = (entity: Entity, input: Row): Row => {
     const payload: Row = { ...input };
@@ -189,6 +202,18 @@ const AdminPage = () => {
 
     if (entity === "events") {
       if (typeof payload.title === "string") payload.title = payload.title.trim();
+      if (!payload.slug && payload.title) payload.slug = slugify(String(payload.title));
+      if (typeof payload.speakers === "string") {
+        try { payload.speakers = JSON.parse(payload.speakers); } catch { throw new Error("Speakers must be valid JSON (for example: [{\\\"name\\\":\\\"Name\\\",\\\"role\\\":\\\"Speaker\\\"}])."); }
+      }
+      if (payload.max_attendees === "" || payload.max_attendees == null) payload.max_attendees = null;
+      else if (payload.max_attendees !== undefined) payload.max_attendees = Number(payload.max_attendees);
+      for (const key of ["registration_open", "certificate_enabled", "is_published"]) {
+        if (typeof payload[key] === "string") payload[key] = payload[key] === "true";
+      }
+    }
+    if (entity === "memberships" && typeof payload.social_links === "string") {
+      try { payload.social_links = JSON.parse(payload.social_links); } catch { throw new Error("Social links must be valid JSON."); }
     }
     if (entity === "team_members") {
       if (typeof payload.name === "string") payload.name = payload.name.trim();
@@ -218,16 +243,17 @@ const AdminPage = () => {
   const columnsByEntity: Record<Entity, string[]> = {
     dashboard: [],
     courses: ["title", "description", "duration", "level", "modules"],
-    events: ["title", "description", "date", "location"],
+    events: ["title", "slug", "event_type", "event_status", "description", "starts_at", "ends_at", "date", "location", "organizer", "speakers", "prerequisites", "registration_closes_at", "registration_open", "max_attendees", "certificate_enabled", "is_published", "cover_image_url"],
     team_members: ["name", "role", "bio", "avatar_url"],
     gallery_items: ["title", "image_url", "caption"],
     blog_posts: ["title", "slug", "author", "category", "image_url", "excerpt", "content"],
-    memberships: ["name", "email", "student_id", "department", "year", "phone", "bio", "skills", "photo_url"],
+    memberships: ["name", "email", "student_id", "department", "year", "phone", "bio", "skills", "photo_url", "academic_session", "membership_type", "designation", "application_status", "membership_status", "research_interests", "social_links", "admin_notes", "expires_at"],
     contact_messages: ["name", "email", "student_id", "message"],
-  faqs: ["question", "answer", "sort_order"],
+    faqs: ["question", "answer", "sort_order"],
   testimonials: ["name", "role", "content", "avatar_url", "rating"],
   partners: ["name", "type", "description", "logo_url", "url"],
-  about_sections: ["section_key", "title", "content", "image_url", "sort_order"],
+    about_sections: ["section_key", "title", "content", "image_url", "sort_order"],
+    users: [],
   };
 
   const loadRows = useCallback(async () => {
@@ -235,6 +261,12 @@ const AdminPage = () => {
     if (!isAuthorized) {
       setErrorMsg("Admin access is restricted. Please sign in with the club email.");
       setRows([]);
+      return;
+    }
+
+    if ((active === "memberships" || active === "contact_messages") && sessionRole !== "admin") {
+      setRows([]);
+      setErrorMsg("This section is restricted to administrators.");
       return;
     }
 
@@ -320,7 +352,7 @@ const AdminPage = () => {
   );
 
   useEffect(() => {
-  if (active === "users" && sessionRole !== "admin") setActive("dashboard");
+  if ((active === "users" || active === "memberships" || active === "contact_messages") && sessionRole !== "admin") setActive("dashboard");
   loadRows();
     setForm({});
     setPage(1);
@@ -344,28 +376,18 @@ const AdminPage = () => {
       setSessionEmail(session?.user?.email ?? null);
       const role = session?.user?.app_metadata?.role === "admin" || session?.user?.email?.toLowerCase() === configuredAdminEmail ? "admin" : session?.user?.app_metadata?.role === "moderator" ? "moderator" : null;
       setSessionRole(role);
-      const allowedEmail = configuredAdminEmail;
-      const allowedDomainRaw = (import.meta.env.VITE_ADMIN_EMAIL_DOMAIN || "").toLowerCase();
-      const allowedDomain = allowedDomainRaw.replace(/^.*@/, "");
-      const currentEmail = (session?.user?.email || "").toLowerCase();
-      const domainMatch = allowedDomain ? currentEmail.endsWith("@" + allowedDomain) || currentEmail.endsWith("." + allowedDomain) || currentEmail.includes("@" + allowedDomain) : false;
-      const emailMatch = allowedEmail ? currentEmail === allowedEmail : false;
+      const emailMatch = session?.user?.email?.toLowerCase() === configuredAdminEmail;
       const roleMatch = session?.user?.app_metadata?.role === "admin" || session?.user?.app_metadata?.role === "moderator";
-      setIsAuthorized(!!session && (roleMatch || emailMatch || domainMatch || (!allowedEmail && !allowedDomain)));
+      setIsAuthorized(!!session && (roleMatch || emailMatch));
     })();
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       setIsAuthed(!!session);
       setSessionEmail(session?.user?.email ?? null);
       const role = session?.user?.app_metadata?.role === "admin" || session?.user?.email?.toLowerCase() === configuredAdminEmail ? "admin" : session?.user?.app_metadata?.role === "moderator" ? "moderator" : null;
       setSessionRole(role);
-      const allowedEmail = configuredAdminEmail;
-      const allowedDomainRaw = (import.meta.env.VITE_ADMIN_EMAIL_DOMAIN || "").toLowerCase();
-      const allowedDomain = allowedDomainRaw.replace(/^.*@/, "");
-      const currentEmail = (session?.user?.email || "").toLowerCase();
-      const domainMatch = allowedDomain ? currentEmail.endsWith("@" + allowedDomain) || currentEmail.endsWith("." + allowedDomain) || currentEmail.includes("@" + allowedDomain) : false;
-      const emailMatch = allowedEmail ? currentEmail === allowedEmail : false;
+      const emailMatch = session?.user?.email?.toLowerCase() === configuredAdminEmail;
       const roleMatch = session?.user?.app_metadata?.role === "admin" || session?.user?.app_metadata?.role === "moderator";
-      const authorized = !!session && (roleMatch || emailMatch || domainMatch || (!allowedEmail && !allowedDomain));
+      const authorized = !!session && (roleMatch || emailMatch);
       setIsAuthorized(authorized);
       if (!!session && !authorized) {
         // Immediately sign out unauthorized users
@@ -422,7 +444,7 @@ const AdminPage = () => {
         const msg = error.message || "Client write failed";
         if (/row-level security|permission denied|not allowed|jwt/i.test(msg)) {
           throw new Error(
-            "Client-side create/update is blocked by Supabase RLS/permissions. In production you should use the /api/admin-upsert serverless route with SUPABASE_SERVICE_ROLE_KEY set in Vercel env vars (or disable RLS for these tables)."
+            "Client-side create/update is blocked by Supabase RLS or table permissions. Keep RLS enabled; confirm the review-only member/event setup SQL has been applied and that your signed-in account has the admin role."
           );
         }
         throw new Error(msg);
@@ -436,7 +458,10 @@ const AdminPage = () => {
       const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       const res = await fetch("/api/admin-upsert", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${(await supabase.auth.getSession()).data.session?.access_token || ""}`,
+        },
         body: JSON.stringify({ table: active, payload }),
         signal: controller.signal,
       });
@@ -474,7 +499,35 @@ const AdminPage = () => {
     loadCounts();
   };
 
-  const editRow = (row: Row) => setForm(row);
+  const editRow = (row: Row) => setForm({
+    ...row,
+    ...(Array.isArray(row.speakers) ? { speakers: JSON.stringify(row.speakers, null, 2) } : {}),
+    ...(row.social_links && typeof row.social_links === "object" ? { social_links: JSON.stringify(row.social_links, null, 2) } : {}),
+  });
+  const inviteMember = async (id?: number) => {
+    if (!id || sessionRole !== "admin") return;
+    setInvitingId(id);
+    setErrorMsg(null);
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      if (!session?.access_token) throw new Error("Please sign in again before inviting a member.");
+      const response = await fetch("/api/member-invite", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ membershipId: id }),
+      });
+      if (!response.ok) throw new Error(await parseApiError(response));
+      setErrorMsg(null);
+      loadRows();
+      loadCounts();
+      setAuthMsg("Member invitation sent. The member can set a password from their email link.");
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : "Could not send the member invitation.");
+    } finally {
+      setInvitingId(null);
+    }
+  };
+
   const deleteRow = async (id?: number) => {
     if (!id) return;
     if (!isAuthorized) {
@@ -489,7 +542,7 @@ const AdminPage = () => {
         const msg = error.message || "Client delete failed";
         if (/row-level security|permission denied|not allowed|jwt/i.test(msg)) {
           throw new Error(
-            "Client-side delete is blocked by Supabase RLS/permissions. In production you should use the /api/admin-delete serverless route with SUPABASE_SERVICE_ROLE_KEY set in Vercel env vars (or disable RLS for these tables)."
+            "Client-side delete is blocked by Supabase RLS or table permissions. Keep RLS enabled; confirm the review-only member/event setup SQL has been applied and that your signed-in account has the admin role."
           );
         }
         throw new Error(msg);
@@ -501,7 +554,10 @@ const AdminPage = () => {
       const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       const res = await fetch("/api/admin-delete", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${(await supabase.auth.getSession()).data.session?.access_token || ""}`,
+        },
         body: JSON.stringify({ table: active, id }),
         signal: controller.signal,
       });
@@ -611,7 +667,7 @@ const AdminPage = () => {
   { key: "partners", label: "Partners", icon: Users },
   { key: "about_sections", label: "About page", icon: FileText },
   { key: "users", label: "Users & roles", icon: UserCog },
-                          ].filter((item) => sessionRole === "admin" || item.key !== "users").map((item) => {
+                          ].filter((item) => sessionRole === "admin" || !["users", "memberships", "contact_messages"].includes(item.key)).map((item) => {
                             const Icon = item.icon as ElementType;
                             const activeItem = active === item.key;
                             return (
@@ -657,9 +713,8 @@ const AdminPage = () => {
                                 { label: "Events", key: "events" as Entity },
                                 { label: "Team Members", key: "team_members" as Entity },
                                 { label: "Gallery Items", key: "gallery_items" as Entity },
-                                { label: "Blog Posts", key: "blog_posts" as Entity },
-                                { label: "Memberships", key: "memberships" as Entity },
-                                { label: "Contact Messages", key: "contact_messages" as Entity },
+  { label: "Blog Posts", key: "blog_posts" as Entity },
+  ...(sessionRole === "admin" ? [{ label: "Memberships", key: "memberships" as Entity }, { label: "Contact Messages", key: "contact_messages" as Entity }] : []),
   { label: "FAQ", key: "faqs" as Entity },
   { label: "Testimonials", key: "testimonials" as Entity },
   { label: "Partners", key: "partners" as Entity },
@@ -679,7 +734,7 @@ const AdminPage = () => {
                               ))}
                             </div>
                           </TabsContent>
-                          {(["courses", "events", "team_members", "gallery_items", "blog_posts", "contact_messages", "faqs", "testimonials", "partners", "about_sections"] as Entity[]).map((e) => (
+                          {(["courses", "events", "team_members", "gallery_items", "blog_posts", "contact_messages", "faqs", "testimonials", "partners", "about_sections"] as Entity[]).filter((e) => sessionRole === "admin" || e !== "contact_messages").map((e) => (
                             <TabsContent key={e} value={e}>
                               <div className="grid md:grid-cols-3 gap-6 mt-0">
                                 <Card className="md:col-span-1">
@@ -772,11 +827,30 @@ const AdminPage = () => {
                                               setForm(next);
                                             }}
                                           />
+                                        ) : active === "events" && ["registration_open", "certificate_enabled", "is_published"].includes(c) ? (
+                                          <select aria-label={c.replace(/_/g, " ")} className="h-10 w-full rounded-md border bg-background px-3" value={String(form[c] ?? "false")} onChange={(e) => setForm({ ...form, [c]: e.target.value })}>
+                                            <option value="false">No</option><option value="true">Yes</option>
+                                          </select>
+                                        ) : active === "events" && c === "event_status" ? (
+                                          <select aria-label="Event status" className="h-10 w-full rounded-md border bg-background px-3" value={String(form[c] ?? "upcoming")} onChange={(e) => setForm({ ...form, [c]: e.target.value })}>
+                                            <option value="upcoming">Upcoming</option><option value="registration_open">Registration open</option><option value="registration_closed">Registration closed</option><option value="ongoing">Ongoing</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option>
+                                          </select>
+                                        ) : active === "memberships" && c === "application_status" ? (
+                                          <select aria-label="Application status" className="h-10 w-full rounded-md border bg-background px-3" value={String(form[c] ?? "pending")} onChange={(e) => setForm({ ...form, [c]: e.target.value })}>
+                                            <option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option>
+                                          </select>
+                                        ) : active === "memberships" && c === "membership_status" ? (
+                                          <select aria-label="Membership status" className="h-10 w-full rounded-md border bg-background px-3" value={String(form[c] ?? "pending")} onChange={(e) => setForm({ ...form, [c]: e.target.value })}>
+                                            <option value="pending">Pending</option><option value="active">Active</option><option value="suspended">Suspended</option><option value="expired">Expired</option><option value="revoked">Revoked</option>
+                                          </select>
+                                        ) : active === "events" && ["description", "speakers", "prerequisites"].includes(c) ? (
+                                          <Textarea rows={c === "description" ? 4 : 3} value={Array.isArray(form[c]) ? JSON.stringify(form[c], null, 2) : String(form[c] ?? "")} onChange={(e) => setForm({ ...form, [c]: e.target.value })} placeholder={c === "speakers" ? '[{"name":"Speaker","role":"Researcher"}]' : undefined} />
+                                        ) : active === "events" && ["starts_at", "ends_at", "registration_closes_at"].includes(c) ? (
+                                          <Input type="datetime-local" value={formatDatetimeLocal(form[c])} onChange={(e) => setForm({ ...form, [c]: e.target.value })} />
+                                        ) : active === "events" && c === "max_attendees" ? (
+                                          <Input type="number" min="1" max="100000" value={String(form[c] ?? "")} onChange={(e) => setForm({ ...form, [c]: e.target.value })} />
                                         ) : (
-                                          <Input
-                                            value={String(form[c] ?? "")}
-                                            onChange={(e) => setForm({ ...form, [c]: e.target.value })}
-                                          />
+                                          <Input type={active === "memberships" && c === "email" ? "email" : active === "memberships" && c === "expires_at" ? "date" : "text"} value={String(form[c] ?? "")} onChange={(e) => setForm({ ...form, [c]: e.target.value })} />
                                         )}
                                       </div>
                                     ))}
@@ -880,15 +954,29 @@ const AdminPage = () => {
                                   </CardContent>
                                 </Card>
                               </div>
+                              {e === "events" && <div className="mt-6"><AdminEventRegistrations /></div>}
                             </TabsContent>
                           ))}
                           <TabsContent value="memberships">
                             <div className="grid md:grid-cols-1 gap-6 mt-0">
                               <Card>
                                 <CardHeader>
-                                  <CardTitle>Membership Applications</CardTitle>
+                                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                    <div><CardTitle>Membership Applications</CardTitle><p className="mt-1 text-sm text-muted-foreground">Review applications, approve access, and invite approved members.</p></div>
+                                    {sessionRole === "admin" && <Button size="sm" onClick={() => setForm({ application_status: "pending", membership_status: "pending" })}>New application</Button>}
+                                  </div>
                                 </CardHeader>
-                                <CardContent>
+                                <CardContent className="space-y-6">
+                                  {sessionRole === "admin" && <form className="grid gap-3 rounded-xl border p-4 md:grid-cols-3" onSubmit={(event) => { event.preventDefault(); upsertRow(); }}>
+                                    {columns.filter((column) => column !== "social_links" && column !== "admin_notes").map((column) => (
+                                      <label key={column} className="flex flex-col gap-1 text-sm font-medium capitalize">{column.replace(/_/g, " ")}
+                                        {column === "application_status" ? <select className="h-10 rounded-md border bg-background px-3" value={String(form[column] || "pending")} onChange={(event) => setForm({ ...form, [column]: event.target.value })}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select> : column === "membership_status" ? <select className="h-10 rounded-md border bg-background px-3" value={String(form[column] || "pending")} onChange={(event) => setForm({ ...form, [column]: event.target.value })}><option value="pending">Pending</option><option value="active">Active</option><option value="suspended">Suspended</option><option value="expired">Expired</option><option value="revoked">Revoked</option></select> : <Input type={column === "email" ? "email" : column === "expires_at" ? "date" : "text"} value={String(form[column] ?? "")} onChange={(event) => setForm({ ...form, [column]: event.target.value })} required={column === "name" || column === "email"} />}
+                                      </label>
+                                    ))}
+                                    <label className="flex flex-col gap-1 text-sm font-medium md:col-span-3">Admin notes<Textarea rows={2} value={String(form.admin_notes ?? "")} onChange={(event) => setForm({ ...form, admin_notes: event.target.value })} maxLength={2000} /></label>
+                                    <label className="flex flex-col gap-1 text-sm font-medium md:col-span-3">Social links (JSON)<Textarea rows={2} value={typeof form.social_links === "string" ? form.social_links : JSON.stringify(form.social_links || {}, null, 2)} onChange={(event) => setForm({ ...form, social_links: event.target.value })} /></label>
+                                    <div className="flex gap-2 md:col-span-3"><Button type="submit" disabled={loading}>{loading ? "Saving…" : form.id ? "Save membership" : "Create membership"}</Button><Button type="button" variant="outline" onClick={() => setForm({ application_status: "pending", membership_status: "pending" })}>Clear</Button></div>
+                                  </form>}
                                   {errorMsg ? (
                                     <p className="text-red-500">{errorMsg}</p>
                                   ) : loading ? (
@@ -913,7 +1001,8 @@ const AdminPage = () => {
                                                 <td key={c} className="p-2 break-words">{String(r[c] ?? "")}</td>
                                               ))}
                                               <td className="p-2 flex gap-2">
-                                                <Button size="sm" variant="secondary" onClick={() => editRow(r)}>View</Button>
+                                                <Button size="sm" variant="secondary" onClick={() => editRow(r)}>Edit</Button>
+                                                {sessionRole === "admin" && r.application_status === "approved" && !r.auth_user_id && <Button size="sm" onClick={() => inviteMember(r.id)} disabled={invitingId === r.id}>{invitingId === r.id ? "Sending…" : "Invite"}</Button>}
                                                 <Button size="sm" variant="destructive" onClick={() => deleteRow(r.id)}>Delete</Button>
                                               </td>
                                             </tr>
@@ -962,9 +1051,9 @@ const AdminPage = () => {
                 {!isAuthorized ? (
                   <div className="p-4 text-sm text-muted-foreground">
                     <p>Admin access is locked. Please sign in with the club admin email and password.</p>
-                    {(!import.meta.env.VITE_ADMIN_EMAIL && !import.meta.env.VITE_ADMIN_EMAIL_DOMAIN) && (
-                      <p className="mt-2">Tip: set VITE_ADMIN_EMAIL or VITE_ADMIN_EMAIL_DOMAIN to restrict which account can access the admin.</p>
-                    )}
+{!import.meta.env.VITE_ADMIN_EMAIL && (
+                    <p className="mt-2">Only the configured club admin email or accounts with an admin/moderator role can sign in here.</p>
+                  )}
                   </div>
                 ) : (
                   <Tabs value={active} onValueChange={(v) => setActive(v as Entity)}>
@@ -974,14 +1063,14 @@ const AdminPage = () => {
                       <TabsTrigger value="team_members">Team</TabsTrigger>
                       <TabsTrigger value="gallery_items">Gallery</TabsTrigger>
                       <TabsTrigger value="blog_posts">Blog</TabsTrigger>
-                      <TabsTrigger value="memberships">Memberships</TabsTrigger>
-                      <TabsTrigger value="contact_messages">Contact Messages</TabsTrigger>
+                      {sessionRole === "admin" && <TabsTrigger value="memberships">Memberships</TabsTrigger>}
+                      {sessionRole === "admin" && <TabsTrigger value="contact_messages">Contact Messages</TabsTrigger>}
   <TabsTrigger value="faqs">FAQ</TabsTrigger>
   <TabsTrigger value="testimonials">Testimonials</TabsTrigger>
   <TabsTrigger value="partners">Partners</TabsTrigger>
   <TabsTrigger value="about_sections">About</TabsTrigger>
                     </TabsList>
-                    {(["courses", "events", "team_members", "gallery_items", "blog_posts", "contact_messages", "faqs", "testimonials", "partners", "about_sections"] as Entity[]).map((e) => (
+                    {(["courses", "events", "team_members", "gallery_items", "blog_posts", "contact_messages", "faqs", "testimonials", "partners", "about_sections"] as Entity[]).filter((e) => sessionRole === "admin" || e !== "contact_messages").map((e) => (
                       <TabsContent key={e} value={e}>
                         <div className="grid md:grid-cols-3 gap-6 mt-6">
                           <Card className="md:col-span-1">
